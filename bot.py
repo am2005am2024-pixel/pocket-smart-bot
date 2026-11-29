@@ -1,27 +1,35 @@
 import asyncio
+import logging
 import os
 import sqlite3
-from datetime import datetime
 from aiohttp import web
+from google import genai
+from google.genai import types
 from telegram import (
-    Update,
-    ReplyKeyboardMarkup,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    Update,
 )
 from telegram.ext import (
     Application,
     CommandHandler,
-    MessageHandler,
     CallbackQueryHandler,
     ContextTypes,
+    MessageHandler,
     filters,
 )
-from google import genai
-from google.genai import types
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+
+if not BOT_TOKEN:
+    raise RuntimeError("Missing TELEGRAM_BOT_TOKEN environment variable.")
+if not GEMINI_API_KEY:
+    raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -31,8 +39,8 @@ cur.execute(
     """
     CREATE TABLE IF NOT EXISTS user_stats (
         user_id INTEGER PRIMARY KEY,
-        itm INTEGER DEFAULT 0,
-        otm INTEGER DEFAULT 0
+        itm INTEGER NOT NULL DEFAULT 0,
+        otm INTEGER NOT NULL DEFAULT 0
     )
     """
 )
@@ -40,22 +48,22 @@ conn.commit()
 
 
 def ensure_user(user_id: int) -> tuple[int, int]:
+    cur.execute(
+        "INSERT OR IGNORE INTO user_stats (user_id, itm, otm) VALUES (?, 0, 0)",
+        (user_id,),
+    )
+    conn.commit()
     cur.execute("SELECT itm, otm FROM user_stats WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    if row is None:
-        cur.execute(
-            "INSERT INTO user_stats (user_id, itm, otm) VALUES (?, 0, 0)",
-            (user_id,),
-        )
-        conn.commit()
+    if not row:
         return 0, 0
-    return row[0], row[1]
+    return int(row[0]), int(row[1])
 
 
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
     [
-        ["إحصائياتي 📊", "حجم الصفقة 💼"],
-        ["تحليل شارت 📷", "القواعد الذهبية 📐"],
+        ["تحليل شارت 📸", "إحصائياتي 📊"],
+        ["حجم الصفقة 💼", "القواعد الذهبية 📐"],
         ["نصيحة اليوم 💡", "مساعدة ❓"],
     ],
     resize_keyboard=True,
@@ -66,24 +74,28 @@ def get_result_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("🍏 ربحت الصفقة (ITM)", callback_data="win_itm"),
-                InlineKeyboardButton("🍎 خسرت الصفقة (OTM)", callback_data="loss_otm"),
+                InlineKeyboardButton("ربح (ITM) 🍏", callback_data="win_itm"),
+                InlineKeyboardButton("خسارة (OTM) 🍎", callback_data="loss_otm"),
             ]
         ]
     )
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message:
+        return
     ensure_user(update.effective_user.id)
     welcome_text = (
-        "🎓 أهلاً بك في بوت تحليل الشارت الذكي!\n\n"
-        "📷 أرسل صورة الشارت مباشرة لتحليلها، أو اختر من الأزرار بالأسفل.\n"
-        "⚠️ تنويه: التحليلات لأغراض تعليمية وتقديرية وليست نصيحة استثمارية أو ضماناً للربح."
+        "أهلاً بك في بوت تحليل الشارت الذكي 🎓\n\n"
+        "أرسل صورة الشارت مباشرة لتحليلها، أو اختر من الأزرار بالأسفل.\n"
+        "تنبيه: التحليل تعليمي ومعلوماتي وليس نصيحة مالية ⚠️"
     )
     await update.message.reply_text(welcome_text, reply_markup=MAIN_KEYBOARD)
 
 
-async def handle_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message:
+        return
     text = (update.message.text or "").strip()
     user_id = update.effective_user.id
     itm, otm = ensure_user(user_id)
@@ -92,94 +104,85 @@ async def handle_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         total = itm + otm
         win_rate = (itm / total * 100) if total > 0 else 0.0
         msg = (
-            "📊 *إحصائيات صفقاتك:*\n"
+            "📊 *إحصائيات صفقاتك*\n"
             "━━━━━━━━━━━━━━\n"
             f"🍏 صفقات رابحة (ITM): *{itm}*\n"
             f"🍎 صفقات خاسرة (OTM): *{otm}*\n"
             f"📌 إجمالي الصفقات: *{total}*\n"
             f"📈 نسبة النجاح: *{win_rate:.1f}%*"
         )
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=MAIN_KEYBOARD)
+        await update.message.reply_text(msg, parse_mode="Markdown")
 
     elif text == "حجم الصفقة 💼":
         msg = (
-            "💼 *إدارة رأس المال وحجم الصفقة:*\n"
+            "💼 *إدارة رأس المال وحجم الصفقة*\n"
             "━━━━━━━━━━━━━━\n"
-            "• لا تتجاوز *1% إلى 2%* من رصيد محفظتك في الصفقة الواحدة.\n"
+            "• التزم بنسبة ثابتة (1% إلى 2%) من رصيدك في الصفقة الواحدة.\n"
             "• تجنب مضاعفة حجم الصفقة عشوائياً بعد الخسارة."
         )
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=MAIN_KEYBOARD)
+        await update.message.reply_text(msg, parse_mode="Markdown")
 
-    elif text == "تحليل شارت 📷":
+    elif text == "تحليل شارت 📸":
         msg = (
-            "📷 *جاهز لتحليل الشارت!*\n"
-            "أرسل صورة واضحة للشارت الآن (يُفضّل أن يظهر الزوج، الفريم، وحركة الشموع والأسعار)."
+            "📸 *جاهز لتحليل الشارت!*\n"
+            "أرسل صورة واضحة للشارت موضحاً فيها حركة الشموع والمستويات."
         )
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=MAIN_KEYBOARD)
+        await update.message.reply_text(msg, parse_mode="Markdown")
 
     elif text == "القواعد الذهبية 📐":
         msg = (
-            "📐 *القواعد الذهبية للتداول:*\n"
-            "━━━━━━━━━━━━━━\n"
+            "📐 *القواعد الذهبية*\n"
             "1. التزم بالخطة ولا تدخل صفقة بدافع العاطفة.\n"
-            "2. توقف مؤقتاً بعد خسارتين متتاليتين لإعادة التقييم.\n"
-            "3. انتظر وضوح المنطقة والرفض السعري قبل الدخول."
+            "2. خذ راحة بعد خسارتين متتاليتين لإعادة التقييم.\n"
+            "3. انتظر تأكيد المنطقة والرفض السعري قبل الدخول."
         )
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=MAIN_KEYBOARD)
+        await update.message.reply_text(msg, parse_mode="Markdown")
 
     elif text == "نصيحة اليوم 💡":
         msg = (
-            "💡 *نصيحة اليوم:*\n"
-            "انضباطك في إدارة المخاطر واختيار الصفقات عالية الجودة أهم من كثرة الصفقات اليومية."
+            "💡 *نصيحة اليوم*\n"
+            "جودة الإعداد أهم من كثرة الصفقات اليومية."
         )
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=MAIN_KEYBOARD)
+        await update.message.reply_text(msg, parse_mode="Markdown")
 
     elif text == "مساعدة ❓":
         msg = (
-            "❓ *طريقة الاستخدام:*\n"
+            "❓ *طريقة الاستخدام*\n"
             "1. أرسل صورة الشارت إلى البوت.\n"
-            "2. راجع بيانات التحليل المقترحة وشرط الإلغاء.\n"
-            "3. بعد انتهاء الصفقة، اضغط على زر *(ITM)* أو *(OTM)* لتسجيل النتيجة في إحصائياتك."
+            "2. راجع نقاط التحليل المقترحة وشرط الإلغاء.\n"
+            "3. بعد انتهاء الصفقة، اضغط على زر النتيجة لتسجيلها."
         )
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=MAIN_KEYBOARD)
+        await update.message.reply_text(msg, parse_mode="Markdown")
 
     else:
         await update.message.reply_text(
-            "أرسل صورة شارت لتحليلها أو اختر أحد الأزرار من القائمة بالأسفل.",
+            "أرسل صورة شارت أو اختر أحد الأزرار من القائمة بالأسفل.",
             reply_markup=MAIN_KEYBOARD,
         )
 
 
-async def handle_chart_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_chart_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message or not update.message.photo:
+        return
     ensure_user(update.effective_user.id)
-    waiting_msg = await update.message.reply_text("⏳ جاري فحص صورة الشارت وإعداد التحليل...")
+    waiting_msg = await update.message.reply_text("⏳ جاري تحليل الشارت...")
 
     try:
         photo = update.message.photo[-1]
-        telegram_file = await photo.get_file()
-        img_bytes = bytes(await telegram_file.download_as_bytearray())
+        tg_file = await photo.get_file()
+        img_bytes = bytes(await tg_file.download_as_bytearray())
 
-        now_str = datetime.now().strftime("%H:%M:%S")
         prompt = (
-            "أنت محلل شارتات تداول. انظر إلى الصورة المرفقة بدقة واكتب تحليلاً مختصراً ومنظماً باللغة العربية "
-            "بهذا الشكل الدقيق دون زيادة مقدمة أو خاتمة خارج التنسيق:\n\n"
-            "🎓 تحليل الشارت الاحترافي\n"
-            "📌 ملخص الحركة: [اكتب ملاحظة قصيرة عن السيولة أو الدعم/المقاومة أو الزخم الظاهر]\n"
-            "📊 الزوج والفريم: [اكتب الزوج والفريم الظاهر في الصورة أو 'غير ظاهر']\n"
-            "🎯 القرار: [🟢 UP - شراء (Call) أو 🔴 DOWN - بيع (Put)]\n"
-            f"🕒 وقت الشارت: {now_str}\n"
-            "⏰ وقت الدخول: عند افتتاح الشمعة القادمة\n"
-            "⏳ مدة الصفقة: 1 دقيقة\n"
-            "💵 سعر الدخول المقترح: [اكتب مستوى سعري ظاهر قريب من السعر الحالي أو 'حسب منطقة الدخول']\n"
-            "🛑 شرط إلغاء الإشارة: [اكتب شرط إغلاق شمعة عكسية قوية يبطل الفكرة]\n"
-            "━━━━━━━━━━━━━━\n"
-            "💼 إدارة المخاطر: لا تتجاوز 1% إلى 2% من محفظتك في هذه الصفقة.\n"
-            "⚠️ تنويه: تحليل تقديري تعليمي عالي المخاطرة وليس نصيحة مالية.\n"
-            "👇 بعد انتهاء الصفقة، اضغط النتيجة لتسجيلها في إحصائياتك:"
+            "أنت محلل فني للشارتات. اكتب تحليلاً مختصراً ومنظماً بالعربية بدون مقدمة أو خاتمة:\n"
+            "🎯 القرار: [شراء - UP (Call) / بيع - DOWN (Put) / انتظار]\n"
+            "📊 السياق: [الاتجاه والدعم/المقاومة والزخم الظاهر]\n"
+            "⏰ الدخول: [عند افتتاح الشمعة القادمة أو شرط الدخول]\n"
+            "🛑 الإلغاء: [الشرط الذي يبطل الفكرة]\n"
+            "📌 تنبيه: لأغراض تعليمية فقط وليس نصيحة مالية."
         )
 
         response = client.models.generate_content(
-            model="gemini-3.8-flash",
+            model="gemini-2.5-flash",
             contents=[
                 types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
                 prompt,
@@ -188,26 +191,29 @@ async def handle_chart_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         analysis_text = (response.text or "").strip()
         if not analysis_text:
-            analysis_text = (
-                "تعذر استخراج تحليل واضح من الصورة، يرجى إرسال لقطة أوضح للشارت."
-            )
+            analysis_text = "تعذر استخراج تحليل واضح، يرجى إرسال لقطة أوضح للشارت."
 
         await waiting_msg.delete()
         await update.message.reply_text(
             analysis_text,
             reply_markup=get_result_keyboard(),
         )
-
     except Exception as exc:
-        await waiting_msg.delete()
+        logger.exception("Chart analysis failed: %s", exc)
+        try:
+            await waiting_msg.delete()
+        except Exception:
+            pass
         await update.message.reply_text(
-            f"❌ حدث خطأ أثناء تحليل الصورة:\n{exc}",
+            f"❌ حدث خطأ أثناء تحليل الصورة: {exc}",
             reply_markup=MAIN_KEYBOARD,
         )
 
 
-async def handle_result_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_result_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
+    if not query or not query.from_user:
+        return
     await query.answer()
 
     user_id = query.from_user.id
@@ -220,7 +226,8 @@ async def handle_result_callback(update: Update, context: ContextTypes.DEFAULT_T
         )
         conn.commit()
         await query.edit_message_reply_markup(reply_markup=None)
-        await query.message.reply_text("🟢 تم تسجيل الصفقة كـ: ربح (ITM)")
+        if query.message:
+            await query.message.reply_text("🍏 تم تسجيل الصفقة كـ رابحة (ITM).")
 
     elif query.data == "loss_otm":
         cur.execute(
@@ -229,14 +236,15 @@ async def handle_result_callback(update: Update, context: ContextTypes.DEFAULT_T
         )
         conn.commit()
         await query.edit_message_reply_markup(reply_markup=None)
-        await query.message.reply_text("🔴 تم تسجيل الصفقة كـ: خسارة (OTM)")
+        if query.message:
+            await query.message.reply_text("🍎 تم تسجيل الصفقة كـ خاسرة (OTM).")
 
 
-async def health_check(request):
+async def health_check(request: web.Request) -> web.Response:
     return web.Response(text="OK")
 
 
-async def main():
+async def main() -> None:
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.PHOTO, handle_chart_photo))
@@ -247,7 +255,7 @@ async def main():
     web_app.router.add_get("/", health_check)
     web_app.router.add_get("/health", health_check)
 
-    port = int(os.environ.get("PORT", 10000))
+    port = int(os.environ.get("PORT", "10000"))
     runner = web.AppRunner(web_app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", port)
@@ -269,4 +277,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-  
