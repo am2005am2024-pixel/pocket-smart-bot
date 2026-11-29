@@ -182,7 +182,7 @@ async def handle_chart_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
         response = client.models.generate_content(
-         model="gemini-2.5-flash-lite",
+         model="gemini-4-hydrogen",
             contents=[
                 types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
                 prompt,
